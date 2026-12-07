@@ -17,7 +17,7 @@ db.exec(`
     root_node_id TEXT,
     active_node_id TEXT,
     agy_conversation_id TEXT,
-    agy_model TEXT DEFAULT 'gemini-3.8-flash-low',
+    agy_model TEXT DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
   );
@@ -43,7 +43,7 @@ try {
   db.exec(`ALTER TABLE projects ADD COLUMN agy_conversation_id TEXT`);
 } catch { /* column already exists */ }
 try {
-  db.exec(`ALTER TABLE projects ADD COLUMN agy_model TEXT DEFAULT 'gemini-3.8-flash-low'`);
+  db.exec(`ALTER TABLE projects ADD COLUMN agy_model TEXT DEFAULT ''`);
 } catch { /* column already exists */ }
 try {
   db.exec(`ALTER TABLE nodes ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0`);

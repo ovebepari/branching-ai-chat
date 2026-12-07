@@ -40,6 +40,11 @@ export interface QueryPayload {
 
 export type ProviderType = 'agy' | 'gemini' | 'openrouter' | 'ollama' | 'mock';
 
+export interface ModelOption {
+  value: string;
+  label: string;
+}
+
 export interface ProviderConfig {
   type: ProviderType;
   apiKey?: string;

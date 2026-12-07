@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { nanoid } from 'nanoid';
 import { db } from '../services/db';
-import type { TreeNode, Project, ProviderConfig } from '../types';
+import type { TreeNode, Project, ProviderConfig, ModelOption } from '../types';
 
 interface TreeStore {
   // Projects
@@ -11,6 +11,12 @@ interface TreeStore {
   // Provider
   provider: ProviderConfig;
   setProvider: (config: ProviderConfig) => void;
+
+  // Dynamic agy models
+  agyModels: ModelOption[];
+  agyModelsLoading: boolean;
+  agyModelsError: string | null;
+  fetchAgyModels: (refresh?: boolean) => Promise<void>;
 
   // Sidebar
   sidebarCollapsed: boolean;
@@ -67,7 +73,7 @@ function loadProvider(): ProviderConfig {
     const raw = localStorage.getItem(PROVIDER_STORAGE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {}
-  return { type: 'agy', model: 'gemini-3.8-flash-low' };
+  return { type: 'agy', model: '' };
 }
 
 function saveProvider(config: ProviderConfig) {
@@ -101,10 +107,42 @@ export const useTreeStore = create<TreeStore>((set, get) => ({
   darkMode: loadDarkMode(),
 
   provider: loadProvider(),
+  agyModels: [],
+  agyModelsLoading: false,
+  agyModelsError: null,
 
   setProvider: (config) => {
     set({ provider: config });
     saveProvider(config);
+  },
+
+  fetchAgyModels: async (refresh = false) => {
+    set({ agyModelsLoading: true });
+    try {
+      const data = await db.getAgyModels(refresh);
+      const models = Array.isArray(data.models) ? data.models : [];
+      set({
+        agyModels: models,
+        agyModelsLoading: false,
+        agyModelsError: data.error || null,
+      });
+
+      // Reconcile stale or empty agy model selection with the dynamically loaded list
+      const current = get().provider;
+      if (current.type === 'agy' && models.length > 0) {
+        const isCurrentValid = current.model && models.some((m) => m.value === current.model);
+        if (!isCurrentValid) {
+          const updated = { ...current, model: models[0].value };
+          set({ provider: updated });
+          saveProvider(updated);
+        }
+      }
+    } catch (err: any) {
+      set({
+        agyModelsLoading: false,
+        agyModelsError: err?.message || 'Failed to load agy models',
+      });
+    }
   },
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -499,6 +537,8 @@ export const useTreeStore = create<TreeStore>((set, get) => ({
     try {
       await db.health();
       set({ serverOnline: true });
+      // Load agy models in the background on startup without blocking project list
+      void get().fetchAgyModels();
       const rows = await db.listProjects();
       let projects: Project[] = rows.map((r: any) => ({
         id: r.id,

@@ -11,6 +11,154 @@ const PORT = 3001;
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
+// ==================== Agy CLI Helpers & Dynamic Models ====================
+
+export interface AgyModelOption {
+  value: string;
+  label: string;
+}
+
+let agyModels: AgyModelOption[] = [];
+let agyModelsLoading = false;
+let agyModelsLoaded = false;
+let agyModelsError: string | null = null;
+let agyModelsFetchPromise: Promise<AgyModelOption[]> | null = null;
+
+function getAgyBin(): string {
+  return (
+    process.env.AGY_BIN ||
+    ['/snap/bin/agy', `${process.env.HOME}/.local/bin/agy`].find((p) => {
+      try {
+        fs.accessSync(p);
+        return true;
+      } catch {
+        return false;
+      }
+    }) ||
+    'agy'
+  );
+}
+
+function getAgyEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PATH: `/snap/bin:${process.env.HOME}/.local/bin:${process.env.HOME}/.gemini/antigravity-ide/bin:${process.env.PATH}`,
+  };
+}
+
+function parseAgyModelsOutput(stdout: string): AgyModelOption[] {
+  const clean = stdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+  const models: AgyModelOption[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of clean.split('\n')) {
+    const line = rawLine.replace(/\r/g, '').trim();
+    if (!line) continue;
+
+    let value = '';
+    let label = '';
+    const tabIdx = line.indexOf('\t');
+    if (tabIdx !== -1) {
+      value = line.slice(0, tabIdx).trim();
+      label = line.slice(tabIdx + 1).trim() || value;
+    } else {
+      const match = line.match(/^(\S+)\s+(.+)$/);
+      if (match) {
+        value = match[1].trim();
+        label = match[2].trim();
+      } else if (/^[a-zA-Z0-9._-]+$/.test(line)) {
+        value = line;
+        label = line;
+      }
+    }
+
+    if (value && !seen.has(value)) {
+      seen.add(value);
+      models.push({ value, label });
+    }
+  }
+
+  return models;
+}
+
+function refreshAgyModels(): Promise<AgyModelOption[]> {
+  if (agyModelsFetchPromise) {
+    return agyModelsFetchPromise;
+  }
+
+  agyModelsLoading = true;
+  agyModelsError = null;
+
+  agyModelsFetchPromise = new Promise<AgyModelOption[]>((resolve) => {
+    const agyBin = getAgyBin();
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const proc = spawn(agyBin, ['models'], {
+      cwd: process.cwd(),
+      env: getAgyEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      proc.kill('SIGTERM');
+      agyModelsLoading = false;
+      agyModelsLoaded = true;
+      agyModelsError = 'Timed out running agy models';
+      agyModelsFetchPromise = null;
+      console.warn(`[agy] models:timeout | bin=${agyBin}`);
+      resolve(agyModels);
+    }, 15000);
+
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
+    proc.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    proc.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+
+    proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      agyModelsLoading = false;
+      agyModelsLoaded = true;
+      agyModelsFetchPromise = null;
+
+      const parsed = parseAgyModelsOutput(stdout);
+      if (code === 0 && parsed.length > 0) {
+        agyModels = parsed;
+        agyModelsError = null;
+        console.log(`[agy] models:loaded | count=${parsed.length}, models=${parsed.map((m) => m.value).join(',')}`);
+      } else {
+        const errMsg = stderr.trim() || `agy models exited with code ${code}`;
+        agyModelsError = parsed.length === 0 ? `No models returned (${errMsg})` : errMsg;
+        console.warn(`[agy] models:warn | code=${code}, count=${parsed.length}, err=${errMsg.slice(0, 200)}`);
+      }
+      resolve(agyModels);
+    });
+
+    proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      agyModelsLoading = false;
+      agyModelsLoaded = true;
+      agyModelsError = `Failed to run agy models: ${err.message}`;
+      agyModelsFetchPromise = null;
+      console.warn(`[agy] models:error | error=${err.message}`);
+      resolve(agyModels);
+    });
+  });
+
+  return agyModelsFetchPromise;
+}
+
 // ==================== Agy Session Stats ====================
 const serverStartTime = Date.now();
 
@@ -313,10 +461,14 @@ app.post('/api/agy/query', (req, res) => {
   }
 
   const agyConversationId = project.agy_conversation_id;
-  const agyModel = model || project.agy_model || 'gemini-3.8-flash-low';
+  const validProjectModel =
+    project.agy_model && (agyModels.length === 0 || agyModels.some((m) => m.value === project.agy_model))
+      ? project.agy_model
+      : '';
+  const agyModel = model || validProjectModel || agyModels[0]?.value || project.agy_model || '';
   const isNewSession = !agyConversationId;
 
-  console.log(`[agy] request | project=${projectId}, model=${agyModel}, session=${isNewSession ? 'new' : 'continue'}, conv=${agyConversationId || 'none'}`);
+  console.log(`[agy] request | project=${projectId}, model=${agyModel || 'default'}, session=${isNewSession ? 'new' : 'continue'}, conv=${agyConversationId || 'none'}`);
   console.log(`[agy] prompt | len=${query.length}, text="${query.slice(0, 120).replace(/\n/g, '\\n')}${query.length > 120 ? '…' : ''}"`);
 
   // Build the final prompt — prepend image paths if any
@@ -339,7 +491,7 @@ app.post('/api/agy/query', (req, res) => {
 
   if (agyConversationId) {
     args.push('--conversation', agyConversationId);
-  } else {
+  } else if (agyModel) {
     args.push('--model', agyModel);
   }
 
@@ -355,16 +507,10 @@ app.post('/api/agy/query', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
 
-  const agyBin = process.env.AGY_BIN
-    || ['/snap/bin/agy', `${process.env.HOME}/.local/bin/agy`]
-        .find((p) => { try { require('fs').accessSync(p); return true; } catch { return false; } })
-    || 'agy';
+  const agyBin = getAgyBin();
   const agyProcess = spawn(agyBin, args, {
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PATH: `/snap/bin:${process.env.HOME}/.local/bin:${process.env.HOME}/.gemini/antigravity-ide/bin:${process.env.PATH}`,
-    },
+    env: getAgyEnv(),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -510,17 +656,14 @@ app.post('/api/agy/query', (req, res) => {
       const retryArgs: string[] = [
         '--output-format', 'stream-json',
         '--dangerously-skip-permissions',
-        '--model', agyModel,
+        ...(agyModel ? ['--model', agyModel] : []),
         '-p', query,
       ];
-      console.log(`[agy] retry:spawn | model=${agyModel}, prompt_len=${query.length}, project=${projectId}`);
+      console.log(`[agy] retry:spawn | model=${agyModel || 'default'}, prompt_len=${query.length}, project=${projectId}`);
 
       const retryProcess = spawn(agyBin, retryArgs, {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          PATH: `/snap/bin:${process.env.HOME}/.local/bin:${process.env.HOME}/.gemini/antigravity-ide/bin:${process.env.PATH}`,
-        },
+        env: getAgyEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
@@ -609,6 +752,21 @@ app.post('/api/agy/query', (req, res) => {
       agyProcess.kill('SIGTERM');
       console.log('  🔌  [agy] Client disconnected, killed agy process');
     }
+  });
+});
+
+// List available agy models (cached from startup background run, or refreshed on demand)
+app.get('/api/agy/models', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  if (forceRefresh) {
+    await refreshAgyModels();
+  } else if (!agyModelsLoaded) {
+    await (agyModelsFetchPromise || refreshAgyModels());
+  }
+  res.json({
+    models: agyModels,
+    loading: agyModelsLoading,
+    error: agyModelsError,
   });
 });
 
@@ -723,6 +881,8 @@ app.listen(PORT, () => {
   console.log(`  📁  Database: dfs-chat.db`);
   console.log(`  🤖  Antigravity (agy) integration enabled`);
   console.log(`  📊  Stats logging every 5 minutes\n`);
+  // Fetch available agy models in the background at startup
+  void refreshAgyModels();
   // Log initial stats on startup
   setTimeout(logAgyStats, 1000);
 });

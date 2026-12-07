@@ -284,7 +284,7 @@ async function streamAgy({ query, projectId, provider, images, onChunk, onDone, 
       body: JSON.stringify({
         projectId,
         query,
-        model: provider.model || 'gemini-3.8-flash-low',
+        model: provider.model || undefined,
         imagePaths,
       }),
     });

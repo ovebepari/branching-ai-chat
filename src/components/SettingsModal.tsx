@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTreeStore } from '../store/useTreeStore';
-import { X } from 'lucide-react';
+import { X, RefreshCw } from 'lucide-react';
 import type { ProviderType } from '../types';
+import { getDefaultModel, getModelOptions } from '../lib/models';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -15,55 +16,39 @@ const PROVIDER_OPTIONS: Array<{ value: ProviderType; label: string; hint: string
   { value: 'ollama', label: 'Ollama (Local)', hint: 'Run models locally — ollama.com' },
 ];
 
-const DEFAULT_MODELS: Record<ProviderType, string> = {
-  agy: 'gemini-3.8-flash-low',
-  mock: 'mock',
-  gemini: 'gemini-2.0-flash',
-  openrouter: 'google/gemini-2.0-flash-exp:free',
-  ollama: 'llama3.2',
-};
-
-const MODEL_OPTIONS: Partial<Record<ProviderType, Array<{ value: string; label: string }>>> = {
-  agy: [
-    { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { value: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { value: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
-    { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-  ],
-  gemini: [
-    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
-    { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite' },
-    { value: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
-    { value: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
-  ],
-  openrouter: [
-    { value: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)' },
-    { value: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview' },
-    { value: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4' },
-    { value: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
-    { value: 'openai/gpt-4o', label: 'GPT-4o' },
-    { value: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
-    { value: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B' },
-  ],
-};
-
 export function SettingsModal({ onClose }: SettingsModalProps) {
   const provider = useTreeStore((s) => s.provider);
   const setProvider = useTreeStore((s) => s.setProvider);
+  const agyModels = useTreeStore((s) => s.agyModels);
+  const agyModelsLoading = useTreeStore((s) => s.agyModelsLoading);
+  const agyModelsError = useTreeStore((s) => s.agyModelsError);
+  const fetchAgyModels = useTreeStore((s) => s.fetchAgyModels);
 
   const [type, setType] = useState<ProviderType>(provider.type);
   const [apiKey, setApiKey] = useState(provider.apiKey || '');
-  const [model, setModel] = useState(provider.model || DEFAULT_MODELS[provider.type]);
+  const [model, setModel] = useState(provider.model || getDefaultModel(provider.type, agyModels));
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl || 'http://localhost:11434');
   const [systemPrompt, setSystemPrompt] = useState(provider.systemPrompt || '');
+
+  useEffect(() => {
+    if (type === 'agy' && agyModels.length === 0 && !agyModelsLoading && !agyModelsError) {
+      void fetchAgyModels();
+    }
+  }, [type, agyModels.length, agyModelsLoading, agyModelsError, fetchAgyModels]);
+
+  useEffect(() => {
+    if (type === 'agy' && agyModels.length > 0) {
+      if (!model || !agyModels.some((m) => m.value === model)) {
+        setModel(agyModels[0].value);
+      }
+    }
+  }, [type, agyModels, model]);
 
   const handleSave = () => {
     setProvider({
       type,
       apiKey: apiKey || undefined,
-      model: model || DEFAULT_MODELS[type],
+      model: model || getDefaultModel(type, agyModels),
       baseUrl: type === 'ollama' ? baseUrl : undefined,
       systemPrompt: systemPrompt.trim() || undefined,
     });
@@ -71,6 +56,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   };
 
   const selectedOption = PROVIDER_OPTIONS.find((o) => o.value === type);
+  const modelOptions = getModelOptions(type, agyModels);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -91,7 +77,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
               onChange={(e) => {
                 const newType = e.target.value as ProviderType;
                 setType(newType);
-                setModel(DEFAULT_MODELS[newType]);
+                setModel(getDefaultModel(newType, agyModels));
               }}
             >
               {PROVIDER_OPTIONS.map((opt) => (
@@ -120,14 +106,32 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
           {type !== 'mock' && (
             <div className="form-group">
-              <label className="form-label">Model</label>
-              {MODEL_OPTIONS[type] ? (
+              <div className="flex items-center justify-between">
+                <label className="form-label">Model</label>
+                {type === 'agy' && (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                    onClick={() => void fetchAgyModels(true)}
+                    disabled={agyModelsLoading}
+                    title="Refresh available agy models"
+                  >
+                    <RefreshCw size={12} className={agyModelsLoading ? 'animate-spin' : ''} />
+                    <span>{agyModelsLoading ? 'Refreshing…' : 'Refresh'}</span>
+                  </button>
+                )}
+              </div>
+              {type === 'agy' && agyModelsLoading && agyModels.length === 0 ? (
+                <select className="form-select" disabled value="">
+                  <option value="">Loading available models…</option>
+                </select>
+              ) : modelOptions ? (
                 <select
                   className="form-select"
-                  value={model}
+                  value={modelOptions.some((m) => m.value === model) ? model : modelOptions[0].value}
                   onChange={(e) => setModel(e.target.value)}
                 >
-                  {MODEL_OPTIONS[type]!.map((m) => (
+                  {modelOptions.map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>
@@ -138,11 +142,14 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   className="form-input"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder={DEFAULT_MODELS[type]}
+                  placeholder={getDefaultModel(type, agyModels) || 'Enter model ID'}
                 />
               )}
               {type === 'ollama' && (
                 <span className="form-hint">e.g. llama3.2, mistral, gemma2</span>
+              )}
+              {type === 'agy' && agyModelsError && agyModels.length === 0 && (
+                <span className="form-hint">Could not fetch agy models ({agyModelsError}). Enter a model ID manually or click Refresh.</span>
               )}
             </div>
           )}

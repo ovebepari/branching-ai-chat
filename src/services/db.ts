@@ -98,4 +98,10 @@ export const db = {
     }),
 
   health: () => fetchJson('/health'),
+
+  getAgyModels: (refresh = false): Promise<{
+    models: Array<{ value: string; label: string }>;
+    loading: boolean;
+    error: string | null;
+  }> => fetchJson(refresh ? '/agy/models?refresh=1' : '/agy/models'),
 };

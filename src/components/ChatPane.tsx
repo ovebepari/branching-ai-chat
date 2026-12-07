@@ -8,37 +8,11 @@ import {
   ImagePlus, X, Bot, Sparkles, Square,
   Plus, FolderTree, Pencil, Trash2, Clock,
 } from 'lucide-react';
-import type { ProviderType } from '../types';
 import { MessageGroup } from '@/components/ui/message';
 import { Marker, MarkerIcon, MarkerContent } from '@/components/ui/marker';
 import { Button } from '@/components/ui/button';
 import { cn } from 'cn';
-
-const MODEL_OPTIONS: Partial<Record<ProviderType, Array<{ value: string; label: string }>>> = {
-  agy: [
-    { value: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { value: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { value: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { value: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
-    { value: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-  ],
-  gemini: [
-    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
-    { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash Lite' },
-    { value: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
-    { value: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
-  ],
-  openrouter: [
-    { value: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (Free)' },
-    { value: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview' },
-    { value: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4' },
-    { value: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
-    { value: 'openai/gpt-4o', label: 'GPT-4o' },
-    { value: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
-    { value: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B' },
-  ],
-};
+import { getModelOptions } from '../lib/models';
 
 export function ChatPane() {
   // Use stable primitive selectors — no new objects created per store change
@@ -62,6 +36,9 @@ export function ChatPane() {
   const setNodeUsage = useTreeStore((s) => s.setNodeUsage);
   const provider = useTreeStore((s) => s.provider);
   const setProvider = useTreeStore((s) => s.setProvider);
+  const agyModels = useTreeStore((s) => s.agyModels);
+  const agyModelsLoading = useTreeStore((s) => s.agyModelsLoading);
+  const modelOptions = getModelOptions(provider.type, agyModels);
   const projects = useTreeStore((s) => s.projects);
   const setActiveProject = useTreeStore((s) => s.setActiveProject);
   const createProject = useTreeStore((s) => s.createProject);
@@ -410,13 +387,21 @@ export function ChatPane() {
               </div>
 
               <div className="flex items-center gap-1.5">
-                {MODEL_OPTIONS[provider.type] ? (
+                {provider.type === 'agy' && agyModelsLoading && agyModels.length === 0 ? (
+                  <select
+                    disabled
+                    className="h-7 rounded-lg border-0 bg-muted/50 px-2 text-xs text-muted-foreground opacity-70"
+                    value=""
+                  >
+                    <option value="">Loading models…</option>
+                  </select>
+                ) : modelOptions ? (
                   <select
                     className="h-7 rounded-lg border-0 bg-muted/50 px-2 text-xs text-muted-foreground hover:bg-muted cursor-pointer focus:outline-none focus:ring-1 focus:ring-ring"
-                    value={provider.model || ''}
+                    value={modelOptions.some((m) => m.value === provider.model) ? provider.model : modelOptions[0].value}
                     onChange={(e) => setProvider({ ...provider, model: e.target.value })}
                   >
-                    {MODEL_OPTIONS[provider.type]!.map((m) => (
+                    {modelOptions.map((m) => (
                       <option key={m.value} value={m.value}>{m.label}</option>
                     ))}
                   </select>
