@@ -6,3 +6,7 @@ dist/
 .pids
 uploads/
 public/uploads/
+
+dfs-chat.db
+dfs-chat.db-shm
+dfs-chat.db-wal
